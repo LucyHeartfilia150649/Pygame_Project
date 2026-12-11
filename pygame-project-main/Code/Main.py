@@ -44,7 +44,7 @@ class Game:
             elif self.current_page == "play":
                 self.level.run()
             elif self.current_page == "end":
-                self.ends.draw()
+                self.ends.draw(self.screen)
                 
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:

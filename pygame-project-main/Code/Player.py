@@ -4,7 +4,12 @@ from Settings import *
 from Entity import Entity
 from End import *
 import os, sys
-import serial
+from importlib import import_module
+
+try:
+    serial = import_module("serial")
+except ImportError:
+    serial = None
 
 # This is for file importing but is in Main.py anyways
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -179,20 +184,20 @@ class Player(Entity):
     def cooldowns(self):
         current_time = pygame.time.get_ticks()
 
-        if self.attacking:
+        if self.attacking and self.attack_time is not None:
             if current_time - self.attack_time >= self.attack_cooldown + weapon_data[self.weapon]["cooldown"]:
                 self.attacking = False
                 self.destroy_attack()
 
-        if not self.can_switch_weapon:
+        if not self.can_switch_weapon and self.weapon_switch_time is not None:
             if current_time - self.weapon_switch_time >= self.switch_duration_cooldown:
                 self.can_switch_weapon = True
 
-        if not self.can_switch_magic:
+        if not self.can_switch_magic and self.magic_switch_time is not None:
             if current_time - self.magic_switch_time >= self.switch_duration_cooldown:
                 self.can_switch_magic = True
 
-        if not self.vulnerable:
+        if not self.vulnerable and self.hurt_time is not None:
             if current_time - self.hurt_time >= self.invulnerability_duration:
                 self.vulnerable = True
 
@@ -252,6 +257,10 @@ class Player(Entity):
             return
     
     def connect_serial(self, port, baud_rate, is_secondary=False):
+        if serial is None:
+            print("Failed to connect to serial: pyserial is not installed.")
+            return
+
         try:
             ser = serial.Serial(port, baud_rate)
             if is_secondary:
