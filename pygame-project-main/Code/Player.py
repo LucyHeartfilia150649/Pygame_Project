@@ -5,6 +5,7 @@ from Entity import Entity
 from End import *
 import os, sys
 from importlib import import_module
+from wrist import WristController
 
 try:
     serial = import_module("serial")
@@ -14,29 +15,17 @@ except ImportError:
 # This is for file importing but is in Main.py anyways
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
+
 class Player(Entity):
-    def __init__(self, pos, groups, obstacle_sprites, create_attack, destroy_attack, create_magic):
+    def __init__(
+        self, pos, groups, obstacle_sprites, create_attack, destroy_attack, create_magic
+    ):
         super().__init__(groups)
 
         self.ends = Ends()
 
-        self.serial_port = "COM7"
-        self.baud_rate = 115200
-        self.ser = None
-        self.data = 0
-        self.connect_serial(self.serial_port, self.baud_rate)
-
-        self.serial_port_r = "COM8"
-        self.baud_rate_r = 115200
-        self.ser_r = None
-        self.data_r = 0
-        self.connect_serial(self.serial_port_r, self.baud_rate_r, True)
-
-       
-
-
         self.image = pygame.image.load("../Graphics/Test/Player.png").convert_alpha()
-        self.rect = self.image.get_rect(topleft = pos)
+        self.rect = self.image.get_rect(topleft=pos)
         self.hitbox = self.rect.inflate(-6, HITBOX_OFFSET["player"])
 
         # Graphics Setup
@@ -68,8 +57,20 @@ class Player(Entity):
 
         # Stats
         self.stats = {"health": 100, "energy": 60, "attack": 10, "magic": 4, "speed": 5}
-        self.max_stats = {"health": 300, "energy": 140, "attack": 20, "magic": 10, "speed": 10}
-        self.upgrade_cost = {"health": 100, "energy": 100, "attack": 100, "magic": 100, "speed": 100}
+        self.max_stats = {
+            "health": 300,
+            "energy": 140,
+            "attack": 20,
+            "magic": 10,
+            "speed": 10,
+        }
+        self.upgrade_cost = {
+            "health": 100,
+            "energy": 100,
+            "attack": 100,
+            "magic": 100,
+            "speed": 100,
+        }
         self.health = self.stats["health"]
         self.energy = self.stats["energy"]
         self.exp = 0
@@ -83,13 +84,24 @@ class Player(Entity):
         # Import Sound
         self.weapon_attack_sound = pygame.mixer.Sound("../Audio/Sword.wav")
         self.weapon_attack_sound.set_volume(0.2)
+        self.wrist = WristController("COM6", patient_id="P001")
+        self.wrist.calibrate()
 
     def import_player_assets(self):
         character_path = "../Graphics/Player/"
         self.animations = {
-            "up": [], "down": [], "left": [], "right": [],
-			"right_idle": [], "left_idle": [], "up_idle": [], "down_idle":[],
-			"right_attack": [], "left_attack": [], "up_attack": [], "down_attack": []
+            "up": [],
+            "down": [],
+            "left": [],
+            "right": [],
+            "right_idle": [],
+            "left_idle": [],
+            "up_idle": [],
+            "down_idle": [],
+            "right_attack": [],
+            "left_attack": [],
+            "up_attack": [],
+            "down_attack": [],
         }
 
         for animation in self.animations.keys():
@@ -97,69 +109,85 @@ class Player(Entity):
             self.animations[animation] = import_folder(full_path)
 
     def input(self):
+        # อ่าน micro:bit ทุกเฟรม (แม้กำลังโจมตี) ปุ่มที่กดระหว่างโจมตีจะถูกทิ้ง ไม่ค้างไปยิงซ้ำ
+        self.wrist.update()
+        dx, dy = self.wrist.direction
+        wrist_attack = self.wrist.take_attack()
+        wrist_magic = self.wrist.take_magic()
+
         if not self.attacking:
             keys = pygame.key.get_pressed()
-            if self.ser and self.ser.in_waiting > 0:
-                self.data = self.ser.readline().decode('utf-8').strip()
-                
-            if self.ser_r and self.ser_r.in_waiting > 0:
-                self.data_r = self.ser_r.readline().decode('utf-8').strip()
-                
 
             # Movement Input
-            if keys[pygame.K_UP] or keys[pygame.K_w] or self.data == "W":
+            if keys[pygame.K_UP] or keys[pygame.K_w] or dy == -1:
                 self.direction.y = -1
                 self.status = "up"
-            elif keys[pygame.K_DOWN]  or keys[pygame.K_s]  or self.data == "S":
+            elif keys[pygame.K_DOWN] or keys[pygame.K_s] or dy == 1:
                 self.direction.y = 1
                 self.status = "down"
             else:
                 self.direction.y = 0
 
-            if keys[pygame.K_RIGHT]  or keys[pygame.K_d]  or self.data == "D":
+            if keys[pygame.K_RIGHT] or keys[pygame.K_d] or dx == 1:
                 self.direction.x = 1
                 self.status = "right"
-            elif keys[pygame.K_LEFT]  or keys[pygame.K_a]  or self.data == "A":
+            elif keys[pygame.K_LEFT] or keys[pygame.K_a] or dx == -1:
                 self.direction.x = -1
                 self.status = "left"
             else:
                 self.direction.x = 0
 
-            # Attack Input
+            # Attack / Magic จาก micro:bit (ปุ่ม A / B)
+            if wrist_attack:
+                self.attacking = True
+                self.attack_time = pygame.time.get_ticks()
+                self.create_attack()
+                self.weapon_attack_sound.play()
+
+            if wrist_magic and not self.attacking:
+                self.attacking = True
+                self.attack_time = pygame.time.get_ticks()
+                style = list(magic_data.keys())[self.magic_index]
+                strength = (
+                    list(magic_data.values())[self.magic_index]["strength"]
+                    + self.stats["magic"]
+                )
+                cost = list(magic_data.values())[self.magic_index]["cost"]
+                self.create_magic(style, strength, cost)
+
+        # Attack / Magic จากคีย์บอร์ดและเมาส์ (ของเดิม ตัด data_r ออก)
             for event in pygame.event.get():
-                if keys [pygame.K_SPACE] or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1) or self.data_r == "SPACE":
+                if keys[pygame.K_SPACE] or (
+                    event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                ):
                     self.attacking = True
                     self.attack_time = pygame.time.get_ticks()
                     self.create_attack()
                     self.weapon_attack_sound.play()
 
-                # Magic Input
-                if keys [pygame.K_LCTRL] or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 3) or self.data_r == "CTRL":
+                if keys[pygame.K_LCTRL] or (
+                    event.type == pygame.MOUSEBUTTONDOWN and event.button == 3
+                ):
                     self.attacking = True
                     self.attack_time = pygame.time.get_ticks()
                     style = list(magic_data.keys())[self.magic_index]
-                    strength = list(magic_data.values())[self.magic_index]["strength"] + self.stats["magic"]
+                    strength = (
+                        list(magic_data.values())[self.magic_index]["strength"]
+                        + self.stats["magic"]
+                    )
                     cost = list(magic_data.values())[self.magic_index]["cost"]
                     self.create_magic(style, strength, cost)
 
-            if (keys [pygame.K_q] or self.data_r == "Q") and self.can_switch_weapon:
+            if keys[pygame.K_q] and self.can_switch_weapon:
                 self.can_switch_weapon = False
                 self.weapon_switch_time = pygame.time.get_ticks()
-                
-                if self.weapon_index < len(list(weapon_data.keys())) - 1:
-                    self.weapon_index += 1
-                else:
-                    self.weapon_index = 0
+                self.weapon_index = (self.weapon_index + 1) % len(weapon_data)
                 self.weapon = list(weapon_data.keys())[self.weapon_index]
 
-            if (keys [pygame.K_e] or self.data_r == "E") and self.can_switch_magic:
+            if keys[pygame.K_e] and self.can_switch_magic:
                 self.can_switch_magic = False
                 self.magic_switch_time = pygame.time.get_ticks()
-                
-                if self.magic_index < len(list(magic_data.keys())) - 1:
-                    self.magic_index += 1
-                else:
-                    self.magic_index = 0
+                self.magic_index = (self.magic_index + 1) % len(magic_data)
                 self.magic = list(magic_data.keys())[self.magic_index]
 
     def get_status(self):
@@ -185,7 +213,10 @@ class Player(Entity):
         current_time = pygame.time.get_ticks()
 
         if self.attacking and self.attack_time is not None:
-            if current_time - self.attack_time >= self.attack_cooldown + weapon_data[self.weapon]["cooldown"]:
+            if (
+                current_time - self.attack_time
+                >= self.attack_cooldown + weapon_data[self.weapon]["cooldown"]
+            ):
                 self.attacking = False
                 self.destroy_attack()
 
@@ -211,7 +242,7 @@ class Player(Entity):
 
         # Set the image
         self.image = animation[int(self.frame_index)]
-        self.rect = self.image.get_rect(center = self.hitbox.center)
+        self.rect = self.image.get_rect(center=self.hitbox.center)
 
         # Flicker
         if not self.vulnerable:
@@ -235,6 +266,7 @@ class Player(Entity):
 
     def player_death(self):
         if self.health <= 0:
+            self.wrist.close()
             sys.exit()
 
     def get_cost_by_index(self, index):
@@ -255,7 +287,7 @@ class Player(Entity):
         self.energy_recovery()
         if self.player_death():
             return
-    
+
     def connect_serial(self, port, baud_rate, is_secondary=False):
         if serial is None:
             print("Failed to connect to serial: pyserial is not installed.")
