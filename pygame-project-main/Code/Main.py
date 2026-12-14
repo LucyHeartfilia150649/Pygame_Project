@@ -48,7 +48,7 @@ class Game:
                 
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
-                    self.level.player.wrist.close()
+                    self.level.player.close_wrists()
                     pygame.quit()
                     sys.exit()
                     

@@ -4,13 +4,13 @@ from Settings import *
 from Entity import Entity
 from End import *
 import os, sys
-from importlib import import_module
 from wrist import WristController
 
-try:
-    serial = import_module("serial")
-except ImportError:
-    serial = None
+# ===== ตั้งค่าพอร์ตของ micro:bit ตรงนี้ (ดูเลข COM ใน Device Manager) =====
+LEFT_PORT = "COM6"  # ข้อมือซ้าย = เดิน
+RIGHT_PORT = "COM9"  # ข้อมือขวา = โจมตี/เวท  <-- เปลี่ยนเป็นเลข COM จริงของบอร์ดที่สอง
+PATIENT_ID = "P001"
+# =========================================================================
 
 # This is for file importing but is in Main.py anyways
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
@@ -84,8 +84,13 @@ class Player(Entity):
         # Import Sound
         self.weapon_attack_sound = pygame.mixer.Sound("../Audio/Sword.wav")
         self.weapon_attack_sound.set_volume(0.2)
-        self.wrist = WristController("COM6", patient_id="P001")
-        self.wrist.calibrate()
+
+        # micro:bit สองข้าง (log แยกไฟล์ต่อข้าง: P001_L_*, P001_R_*)
+        self.wrist_l = WristController(LEFT_PORT, patient_id=f"{PATIENT_ID}_L")
+        self.wrist_r = WristController(RIGHT_PORT, patient_id=f"{PATIENT_ID}_R")
+        self.wrist_l.calibrate()
+        self.wrist_r.calibrate()
+        self._r_prev = (0, 0)  # ทิศของข้อมือขวาในเฟรมก่อนหน้า (ไว้จับจังหวะเริ่มเอียง)
 
     def import_player_assets(self):
         character_path = "../Graphics/Player/"
@@ -109,11 +114,30 @@ class Player(Entity):
             self.animations[animation] = import_folder(full_path)
 
     def input(self):
-        # อ่าน micro:bit ทุกเฟรม (แม้กำลังโจมตี) ปุ่มที่กดระหว่างโจมตีจะถูกทิ้ง ไม่ค้างไปยิงซ้ำ
-        self.wrist.update()
-        dx, dy = self.wrist.direction
-        wrist_attack = self.wrist.take_attack()
-        wrist_magic = self.wrist.take_magic()
+        # อ่านทั้งสองบอร์ดทุกเฟรม (แม้กำลังโจมตี)
+        self.wrist_l.update()
+        self.wrist_r.update()
+
+        # ข้อมือซ้าย = เดิน
+        dx, dy = self.wrist_l.direction
+
+        # ข้อมือขวา = ทำงานตอน "เริ่มเอียง" ไม่ใช่ตอนเอียงค้างไว้
+        #   เอียงขวา = โจมตี, เอียงซ้าย = เวท, ก้ม = สลับอาวุธ, เงย = สลับเวท
+        rx, ry = self.wrist_r.direction
+        px, py = self._r_prev
+        self._r_prev = (rx, ry)
+        r_attack = rx == 1 and px != 1
+        r_magic = rx == -1 and px != -1
+        r_switch_weapon = ry == 1 and py != 1
+        r_switch_magic = ry == -1 and py != -1
+
+        # ปุ่ม A/B บนบอร์ดทั้งสอง (ใช้สำรอง) อ่านให้ครบทุกตัวเพื่อเคลียร์สถานะ
+        a_l = self.wrist_l.take_attack()
+        a_r = self.wrist_r.take_attack()
+        m_l = self.wrist_l.take_magic()
+        m_r = self.wrist_r.take_magic()
+        wrist_attack = a_l or a_r or r_attack
+        wrist_magic = m_l or m_r or r_magic
 
         if not self.attacking:
             keys = pygame.key.get_pressed()
@@ -137,7 +161,7 @@ class Player(Entity):
             else:
                 self.direction.x = 0
 
-            # Attack / Magic จาก micro:bit (ปุ่ม A / B)
+            # Attack / Magic จาก micro:bit
             if wrist_attack:
                 self.attacking = True
                 self.attack_time = pygame.time.get_ticks()
@@ -155,7 +179,7 @@ class Player(Entity):
                 cost = list(magic_data.values())[self.magic_index]["cost"]
                 self.create_magic(style, strength, cost)
 
-        # Attack / Magic จากคีย์บอร์ดและเมาส์ (ของเดิม ตัด data_r ออก)
+            # Attack / Magic จากคีย์บอร์ดและเมาส์
             for event in pygame.event.get():
                 if keys[pygame.K_SPACE] or (
                     event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
@@ -178,13 +202,14 @@ class Player(Entity):
                     cost = list(magic_data.values())[self.magic_index]["cost"]
                     self.create_magic(style, strength, cost)
 
-            if keys[pygame.K_q] and self.can_switch_weapon:
+            # สลับอาวุธ / เวท
+            if (keys[pygame.K_q] or r_switch_weapon) and self.can_switch_weapon:
                 self.can_switch_weapon = False
                 self.weapon_switch_time = pygame.time.get_ticks()
                 self.weapon_index = (self.weapon_index + 1) % len(weapon_data)
                 self.weapon = list(weapon_data.keys())[self.weapon_index]
 
-            if keys[pygame.K_e] and self.can_switch_magic:
+            if (keys[pygame.K_e] or r_switch_magic) and self.can_switch_magic:
                 self.can_switch_magic = False
                 self.magic_switch_time = pygame.time.get_ticks()
                 self.magic_index = (self.magic_index + 1) % len(magic_data)
@@ -264,9 +289,14 @@ class Player(Entity):
     def get_value_by_index(self, index):
         return list(self.stats.values())[index]
 
+    def close_wrists(self):
+        """บันทึกสรุปและปิดพอร์ตของ micro:bit ทั้งสองข้าง"""
+        self.wrist_l.close()
+        self.wrist_r.close()
+
     def player_death(self):
         if self.health <= 0:
-            self.wrist.close()
+            self.close_wrists()
             sys.exit()
 
     def get_cost_by_index(self, index):
@@ -287,18 +317,3 @@ class Player(Entity):
         self.energy_recovery()
         if self.player_death():
             return
-
-    def connect_serial(self, port, baud_rate, is_secondary=False):
-        if serial is None:
-            print("Failed to connect to serial: pyserial is not installed.")
-            return
-
-        try:
-            ser = serial.Serial(port, baud_rate)
-            if is_secondary:
-                self.ser_r = ser
-            else:
-                self.ser = ser
-            print(f"Connected to {port} at {baud_rate} baud.")
-        except serial.SerialException as e:
-            print(f"Failed to connect to {port}: {e}")
